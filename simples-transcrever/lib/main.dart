@@ -76,7 +76,11 @@ class TranscreverPage extends StatefulWidget {
 class _TranscreverPageState extends State<TranscreverPage> {
   final _recorder = AudioRecorder();
   final _scroll = ScrollController();
-  final _fila = Queue<(TrechoCortado, TrechoVisual)>();
+  final _fila = Queue<(TrechoCortado, TrechoVisual, int)>();
+
+  /// Número da gravação atual; cada gravação termina com quebra de linha.
+  int _gravacao = 0;
+  int? _ultimaGravacaoNoTexto;
   late final _segmentador = Segmentador(aoQuadro: _aoQuadro);
 
   // Linha do tempo.
@@ -263,6 +267,7 @@ class _TranscreverPageState extends State<TranscreverPage> {
         _setStatus('Pronto · segure o microfone enquanto fala');
         return;
       }
+      _gravacao++;
       _segmentador
         ..reiniciar()
         ..cortarNasPausas = modo == Modo.continuo;
@@ -390,7 +395,7 @@ class _TranscreverPageState extends State<TranscreverPage> {
   void _enfileirar(TrechoCortado trecho) {
     final visual = TrechoVisual(trecho.inicio, trecho.fim);
     setState(() => _trechos.add(visual));
-    _fila.add((trecho, visual));
+    _fila.add((trecho, visual, _gravacao));
     _atualizarStatus();
     unawaited(_processarFila());
   }
@@ -400,7 +405,7 @@ class _TranscreverPageState extends State<TranscreverPage> {
     _transcrevendo = true;
     try {
       while (_fila.isNotEmpty && mounted && _engine != null) {
-        final (trecho, visual) = _fila.removeFirst();
+        final (trecho, visual, gravacao) = _fila.removeFirst();
         setState(() => visual.estado = EstadoTrecho.transcrevendo);
         _atualizarStatus();
         var teveTexto = false;
@@ -426,7 +431,7 @@ class _TranscreverPageState extends State<TranscreverPage> {
                 ),
               )
               .result;
-          teveTexto = _anexar(result.text);
+          teveTexto = _anexar(result.text, gravacao);
         } catch (e) {
           _setStatus('Erro na transcrição: $e');
         }
@@ -445,12 +450,19 @@ class _TranscreverPageState extends State<TranscreverPage> {
   }
 
   /// Anexa o texto à tela; devolve se havia texto útil.
-  bool _anexar(String bruto) {
+  bool _anexar(String bruto, int gravacao) {
     final t = bruto.trim();
     // Ignora blocos vazios e marcações de silêncio/ruído, ex.: "[Música]".
     if (t.isEmpty || RegExp(r'^[\[\(].*[\]\)]$').hasMatch(t)) return false;
     if (!mounted) return false;
-    setState(() => _texto = _texto.isEmpty ? t : '$_texto $t');
+    // Texto de uma nova gravação começa em nova linha.
+    final separador = _texto.isEmpty
+        ? ''
+        : gravacao == _ultimaGravacaoNoTexto
+        ? ' '
+        : '\n';
+    _ultimaGravacaoNoTexto = gravacao;
+    setState(() => _texto = '$_texto$separador$t');
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scroll.hasClients) {
         _scroll.animateTo(
