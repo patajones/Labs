@@ -41,6 +41,11 @@ jobs:
       # ccache guarda a compilação C++ do whisper.cpp entre builds.
       CMAKE_C_COMPILER_LAUNCHER: ccache
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      # Torna o cache independente de caminhos absolutos e datas dos arquivos.
+      CCACHE_BASEDIR: /home/runner
+      CCACHE_NOHASHDIR: 'true'
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime,file_stat_matches
       # Ver android/build.gradle.kts: plugins nativos só para arm64.
       ORG_GRADLE_PROJECT_somenteArm64: 'true'
     steps:
