@@ -21,6 +21,10 @@ class Segmentador {
   /// Chamado a cada quadro de 30 ms com o volume (RMS 0..1) e se havia fala.
   final void Function(double rms, bool fala)? aoQuadro;
 
+  /// Se falso, acumula tudo num único trecho até [finalizar]
+  /// (modo "segurar para falar").
+  bool cortarNasPausas = true;
+
   static const quadro = 480; // 30 ms
   static const _minimo = 2 * taxaAmostragem; // 2 s
   static const _maximo = 20 * taxaAmostragem; // 20 s
@@ -35,7 +39,7 @@ class Segmentador {
   int _quadrosDeFala = 0;
   int _posicao = 0;
 
-  /// Total de amostras recebidas desde o último [reiniciar].
+  /// Total de amostras recebidas (contínuo entre sessões, para o gráfico).
   int get posicao => _posicao;
 
   /// Início (em amostras) do trecho que está sendo gravado agora.
@@ -50,7 +54,6 @@ class Segmentador {
     _byteSobrando = null;
     _silencioSeguido = 0;
     _quadrosDeFala = 0;
-    _posicao = 0;
   }
 
   /// Recebe bytes PCM e devolve os trechos completos já cortados.
@@ -113,6 +116,7 @@ class Segmentador {
       _ruido = _ruido * 0.95 + rms * 0.05;
     }
     aoQuadro?.call(rms, fala);
+    if (!cortarNasPausas) return;
 
     final pausa =
         _amostras.length >= _minimo && _silencioSeguido >= _silencioParaCortar;

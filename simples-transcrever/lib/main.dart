@@ -2,8 +2,8 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
@@ -93,6 +93,12 @@ class _TranscreverPageState extends State<TranscreverPage> {
   double? _progresso;
   String _texto = '';
   bool _ouvindo = false;
+
+  /// Modo da gravação atual (null = parado).
+  Modo? _modo;
+
+  /// Dedo ainda no botão de "segurar para falar".
+  bool _segurando = false;
   bool _transcrevendo = false;
   bool _preparando = false;
 
@@ -244,46 +250,97 @@ class _TranscreverPageState extends State<TranscreverPage> {
 
   // ---------- Captura de áudio ----------
 
-  Future<void> _comecar() async {
-    if (_engine == null || _ouvindo) return;
-    if (!await _recorder.hasPermission()) {
-      _setStatus('Permissão de microfone negada');
-      return;
-    }
-    _segmentador.reiniciar();
-    setState(() {
-      _barras.clear();
-      _trechos.clear();
-    });
-    final stream = await _recorder.startStream(
-      const RecordConfig(
-        encoder: AudioEncoder.pcm16bits,
-        sampleRate: taxaAmostragem,
-        numChannels: 1,
-        autoGain: true,
-        androidConfig: AndroidRecordConfig(
-          audioSource: AndroidAudioSource.voiceRecognition,
-        ),
-      ),
-    );
-    _audioSub = stream.listen((bytes) {
-      for (final trecho in _segmentador.adicionar(bytes)) {
-        _enfileirar(trecho);
+  Future<void> _comecar(Modo modo) async {
+    if (_engine == null || _ouvindo || _iniciando) return;
+    _iniciando = true;
+    try {
+      if (!await _recorder.hasPermission()) {
+        _setStatus('Permissão de microfone negada');
+        return;
       }
-    });
-    setState(() => _ouvindo = true);
-    _atualizarStatus();
+      // Soltou o botão enquanto o Android pedia permissão.
+      if (modo == Modo.segurar && !_segurando) {
+        _setStatus('Pronto · segure o microfone enquanto fala');
+        return;
+      }
+      _segmentador
+        ..reiniciar()
+        ..cortarNasPausas = modo == Modo.continuo;
+      final stream = await _recorder.startStream(
+        const RecordConfig(
+          encoder: AudioEncoder.pcm16bits,
+          sampleRate: taxaAmostragem,
+          numChannels: 1,
+          autoGain: true,
+          androidConfig: AndroidRecordConfig(
+            audioSource: AndroidAudioSource.voiceRecognition,
+          ),
+        ),
+      );
+      _audioSub = stream.listen((bytes) {
+        for (final trecho in _segmentador.adicionar(bytes)) {
+          _enfileirar(trecho);
+        }
+      });
+      setState(() {
+        _ouvindo = true;
+        _modo = modo;
+      });
+      _atualizarStatus();
+    } finally {
+      _iniciando = false;
+    }
+    // Soltou durante a inicialização do microfone.
+    if (modo == Modo.segurar && !_segurando) await _parar();
   }
+
+  bool _iniciando = false;
 
   Future<void> _parar() async {
     if (!_ouvindo) return;
+    final modo = _modo;
     await _recorder.stop();
     await _audioSub?.cancel();
     _audioSub = null;
+    final inicio = _segmentador.inicioDoTrechoAtual;
     final resto = _segmentador.finalizar();
-    setState(() => _ouvindo = false);
-    if (resto != null) _enfileirar(resto);
+    setState(() {
+      _ouvindo = false;
+      _modo = null;
+    });
+    if (resto != null) {
+      _enfileirar(resto);
+    } else if (modo == Modo.segurar &&
+        _segmentador.posicao - inicio < taxaAmostragem) {
+      _setStatus('Toque curto · segure o microfone enquanto fala');
+      return;
+    }
     _atualizarStatus();
+  }
+
+  void _pressionarMicrofone() {
+    if (_engine == null || _ouvindo) return;
+    _segurando = true;
+    HapticFeedback.mediumImpact();
+    unawaited(_comecar(Modo.segurar));
+  }
+
+  void _soltarMicrofone() {
+    if (!_segurando) return;
+    _segurando = false;
+    if (_ouvindo && _modo == Modo.segurar) {
+      HapticFeedback.lightImpact();
+      unawaited(_parar());
+    }
+  }
+
+  void _alternarContinuo() {
+    if (_ouvindo && _modo == Modo.continuo) {
+      unawaited(_parar());
+    } else if (!_ouvindo) {
+      HapticFeedback.selectionClick();
+      unawaited(_comecar(Modo.continuo));
+    }
   }
 
   /// Agrupa 3 quadros de 30 ms em uma barra de ~90 ms do gráfico.
@@ -311,7 +368,13 @@ class _TranscreverPageState extends State<TranscreverPage> {
     if (_preparando || _engine == null) return;
     final n = _pendentes;
     final pend = n == 1 ? '1 trecho' : '$n trechos';
-    if (_ouvindo) {
+    if (_ouvindo && _modo == Modo.segurar) {
+      _setStatus(
+        n == 0
+            ? 'Gravando… solte para transcrever'
+            : 'Gravando… · $pend aguardando texto',
+      );
+    } else if (_ouvindo) {
       _setStatus(n == 0 ? 'Ouvindo…' : 'Ouvindo… · $pend aguardando texto');
     } else {
       _setStatus(
@@ -492,19 +555,28 @@ class _TranscreverPageState extends State<TranscreverPage> {
               ),
               const SizedBox(height: 12),
               Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: [
-                  Expanded(
-                    child: FilledButton(
-                      onPressed: pronto && !_ouvindo ? _comecar : null,
-                      child: const Text('Começar a ouvir'),
-                    ),
+                  _BotaoRedondo(
+                    chave: const Key('botao-segurar'),
+                    icone: Icons.mic,
+                    legenda: _modo == Modo.segurar
+                        ? 'Solte para transcrever'
+                        : 'Segure para falar',
+                    ativo: _modo == Modo.segurar,
+                    habilitado: pronto && (!_ouvindo || _modo == Modo.segurar),
+                    aoPressionar: _pressionarMicrofone,
+                    aoSoltar: _soltarMicrofone,
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: _ouvindo ? _parar : null,
-                      child: const Text('Parar de ouvir'),
-                    ),
+                  _BotaoRedondo(
+                    chave: const Key('botao-continuo'),
+                    icone: _modo == Modo.continuo
+                        ? Icons.stop_rounded
+                        : Icons.graphic_eq,
+                    legenda: _modo == Modo.continuo ? 'Parar' : 'Ouvir direto',
+                    ativo: _modo == Modo.continuo,
+                    habilitado: pronto && (!_ouvindo || _modo == Modo.continuo),
+                    aoTocar: _alternarContinuo,
                   ),
                 ],
               ),
@@ -512,6 +584,91 @@ class _TranscreverPageState extends State<TranscreverPage> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Como o app está ouvindo.
+enum Modo {
+  /// Grava enquanto o botão está pressionado e transcreve ao soltar.
+  segurar,
+
+  /// Ouve direto, cortando nas pausas, até tocar em parar.
+  continuo,
+}
+
+/// Botão circular com ícone e legenda.
+class _BotaoRedondo extends StatelessWidget {
+  const _BotaoRedondo({
+    required this.chave,
+    required this.icone,
+    required this.legenda,
+    required this.ativo,
+    required this.habilitado,
+    this.aoTocar,
+    this.aoPressionar,
+    this.aoSoltar,
+  });
+
+  final Key chave;
+  final IconData icone;
+  final String legenda;
+  final bool ativo;
+  final bool habilitado;
+  final VoidCallback? aoTocar;
+  final VoidCallback? aoPressionar;
+  final VoidCallback? aoSoltar;
+
+  @override
+  Widget build(BuildContext context) {
+    final cores = Theme.of(context).colorScheme;
+    final fundo = !habilitado
+        ? cores.surfaceContainerHighest
+        : ativo
+        ? Colors.red.shade600
+        : cores.primary;
+    final frente = !habilitado
+        ? cores.onSurface.withValues(alpha: 0.38)
+        : Colors.white;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Listener(
+          // Listener (e não onTap) para reagir na hora em que o dedo
+          // encosta e sai, sem esperar o gesto ser reconhecido.
+          onPointerDown: habilitado ? (_) => aoPressionar?.call() : null,
+          onPointerUp: habilitado ? (_) => aoSoltar?.call() : null,
+          onPointerCancel: habilitado ? (_) => aoSoltar?.call() : null,
+          child: GestureDetector(
+            key: chave,
+            onTap: habilitado ? aoTocar : null,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              width: ativo ? 84 : 72,
+              height: ativo ? 84 : 72,
+              decoration: BoxDecoration(
+                color: fundo,
+                shape: BoxShape.circle,
+                boxShadow: ativo
+                    ? [
+                        BoxShadow(
+                          color: Colors.red.withValues(alpha: 0.35),
+                          blurRadius: 18,
+                          spreadRadius: 4,
+                        ),
+                      ]
+                    : null,
+              ),
+              child: Icon(icone, size: 34, color: frente),
+            ),
+          ),
+        ),
+        const SizedBox(height: 6),
+        SizedBox(
+          height: 18,
+          child: Text(legenda, style: Theme.of(context).textTheme.bodySmall),
+        ),
+      ],
     );
   }
 }
