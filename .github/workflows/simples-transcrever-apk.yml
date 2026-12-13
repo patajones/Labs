@@ -41,6 +41,8 @@ jobs:
       # ccache guarda a compilação C++ do whisper.cpp entre builds.
       CMAKE_C_COMPILER_LAUNCHER: ccache
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      # Ver android/build.gradle.kts: plugins nativos só para arm64.
+      ORG_GRADLE_PROJECT_somenteArm64: 'true'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v5
