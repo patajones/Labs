@@ -7,6 +7,9 @@ on:
       - '.github/workflows/simples-transcrever-apk.yml'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -31,3 +34,16 @@ jobs:
         with:
           name: simples-transcrever-apk
           path: simples-transcrever/build/app/outputs/flutter-apk/app-release.apk
+      - name: Publicar APK na release pública
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: simples-transcrever-latest
+        run: |
+          cp build/app/outputs/flutter-apk/app-release.apk simples-transcrever.apk
+          gh release delete "$TAG" --yes --cleanup-tag || true
+          gh release create "$TAG" simples-transcrever.apk \
+            --target "$GITHUB_SHA" \
+            --title "simples-transcrever (última versão)" \
+            --notes "APK gerado automaticamente a partir do commit $GITHUB_SHA.
+
+          Instalação: baixe simples-transcrever.apk no celular Android (7.0+), abra o arquivo e permita instalar apps desconhecidos. Na primeira abertura o app baixa o modelo de voz (use Wi-Fi)."
