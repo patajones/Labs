@@ -9,6 +9,9 @@ import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import 'package:whisper_cpp_flutter_plus/whisper_cpp_flutter_plus.dart';
 
+import 'linha_do_tempo.dart';
+import 'segmentador.dart';
+
 /// Modelos Whisper multilíngues disponíveis no app.
 class ModeloWhisper {
   const ModeloWhisper(
@@ -43,7 +46,6 @@ const _modelos = [
 ];
 
 const _promptBase = 'Transcrição em português do Brasil, com pontuação.';
-const _taxa = 16000;
 
 void main() => runApp(const SimplesTranscreverApp());
 
@@ -74,8 +76,15 @@ class TranscreverPage extends StatefulWidget {
 class _TranscreverPageState extends State<TranscreverPage> {
   final _recorder = AudioRecorder();
   final _scroll = ScrollController();
-  final _fila = Queue<Float32List>();
-  final _segmentador = _Segmentador();
+  final _fila = Queue<(TrechoCortado, TrechoVisual)>();
+  late final _segmentador = Segmentador(aoQuadro: _aoQuadro);
+
+  // Linha do tempo.
+  final _barras = <BarraVolume>[];
+  final _trechos = <TrechoVisual>[];
+  double _rmsAcumulado = 0;
+  bool _falaAcumulada = false;
+  int _quadrosAcumulados = 0;
 
   WhisperEngine? _engine;
   ModeloWhisper? _modelo;
@@ -242,10 +251,14 @@ class _TranscreverPageState extends State<TranscreverPage> {
       return;
     }
     _segmentador.reiniciar();
+    setState(() {
+      _barras.clear();
+      _trechos.clear();
+    });
     final stream = await _recorder.startStream(
       const RecordConfig(
         encoder: AudioEncoder.pcm16bits,
-        sampleRate: _taxa,
+        sampleRate: taxaAmostragem,
         numChannels: 1,
         autoGain: true,
         androidConfig: AndroidRecordConfig(
@@ -254,12 +267,12 @@ class _TranscreverPageState extends State<TranscreverPage> {
       ),
     );
     _audioSub = stream.listen((bytes) {
-      for (final bloco in _segmentador.adicionar(bytes)) {
-        _enfileirar(bloco);
+      for (final trecho in _segmentador.adicionar(bytes)) {
+        _enfileirar(trecho);
       }
     });
     setState(() => _ouvindo = true);
-    _atualizarStatusOuvindo();
+    _atualizarStatus();
   }
 
   Future<void> _parar() async {
@@ -268,22 +281,54 @@ class _TranscreverPageState extends State<TranscreverPage> {
     await _audioSub?.cancel();
     _audioSub = null;
     final resto = _segmentador.finalizar();
-    if (resto != null) _enfileirar(resto);
     setState(() => _ouvindo = false);
-    if (!_transcrevendo) _setStatus('Parado');
+    if (resto != null) _enfileirar(resto);
+    _atualizarStatus();
   }
 
-  void _atualizarStatusOuvindo() {
-    if (!_ouvindo) return;
-    final n = _fila.length + (_transcrevendo ? 1 : 0);
-    _setStatus(n == 0 ? 'Ouvindo…' : 'Ouvindo… ($n trecho(s) em transcrição)');
+  /// Agrupa 3 quadros de 30 ms em uma barra de ~90 ms do gráfico.
+  void _aoQuadro(double rms, bool fala) {
+    _rmsAcumulado = math.max(_rmsAcumulado, rms);
+    _falaAcumulada |= fala;
+    if (++_quadrosAcumulados < 3) return;
+    final inicio = _segmentador.posicao - Segmentador.quadro * 3;
+    final limite = _segmentador.posicao - LinhaDoTempo.janela;
+    setState(() {
+      _barras.add(BarraVolume(inicio, _rmsAcumulado, _falaAcumulada));
+      _barras.removeWhere((b) => b.inicio < limite);
+      _trechos.removeWhere(
+        (t) => t.fim < limite && t.estado != EstadoTrecho.naFila,
+      );
+    });
+    _rmsAcumulado = 0;
+    _falaAcumulada = false;
+    _quadrosAcumulados = 0;
+  }
+
+  int get _pendentes => _fila.length + (_transcrevendo ? 1 : 0);
+
+  void _atualizarStatus() {
+    if (_preparando || _engine == null) return;
+    final n = _pendentes;
+    final pend = n == 1 ? '1 trecho' : '$n trechos';
+    if (_ouvindo) {
+      _setStatus(n == 0 ? 'Ouvindo…' : 'Ouvindo… · $pend aguardando texto');
+    } else {
+      _setStatus(
+        n == 0
+            ? (_trechos.isEmpty ? 'Pronto' : 'Parado')
+            : 'Parado · transcrevendo $pend restante(s)',
+      );
+    }
   }
 
   // ---------- Transcrição ----------
 
-  void _enfileirar(Float32List bloco) {
-    _fila.add(bloco);
-    _atualizarStatusOuvindo();
+  void _enfileirar(TrechoCortado trecho) {
+    final visual = TrechoVisual(trecho.inicio, trecho.fim);
+    setState(() => _trechos.add(visual));
+    _fila.add((trecho, visual));
+    _atualizarStatus();
     unawaited(_processarFila());
   }
 
@@ -292,10 +337,10 @@ class _TranscreverPageState extends State<TranscreverPage> {
     _transcrevendo = true;
     try {
       while (_fila.isNotEmpty && mounted && _engine != null) {
-        final bloco = _fila.removeFirst();
-        if (!_ouvindo) {
-          _setStatus('Transcrevendo o final… (${_fila.length + 1})');
-        }
+        final (trecho, visual) = _fila.removeFirst();
+        setState(() => visual.estado = EstadoTrecho.transcrevendo);
+        _atualizarStatus();
+        var teveTexto = false;
         try {
           final modelo = _modelo!;
           final contexto = _texto.length > 200
@@ -303,7 +348,7 @@ class _TranscreverPageState extends State<TranscreverPage> {
               : _texto;
           final result = await _engine!
               .transcribe(
-                bloco,
+                trecho.audio,
                 options: TranscribeOptions(
                   language: 'pt',
                   threads: math.min(4, Platform.numberOfProcessors),
@@ -318,23 +363,30 @@ class _TranscreverPageState extends State<TranscreverPage> {
                 ),
               )
               .result;
-          _anexar(result.text);
+          teveTexto = _anexar(result.text);
         } catch (e) {
           _setStatus('Erro na transcrição: $e');
         }
-        _atualizarStatusOuvindo();
+        if (mounted) {
+          setState(
+            () => visual.estado = teveTexto
+                ? EstadoTrecho.transcrito
+                : EstadoTrecho.semTexto,
+          );
+        }
       }
     } finally {
       _transcrevendo = false;
-      if (!_ouvindo && !_preparando && _engine != null) _setStatus('Parado');
+      _atualizarStatus();
     }
   }
 
-  void _anexar(String bruto) {
+  /// Anexa o texto à tela; devolve se havia texto útil.
+  bool _anexar(String bruto) {
     final t = bruto.trim();
     // Ignora blocos vazios e marcações de silêncio/ruído, ex.: "[Música]".
-    if (t.isEmpty || RegExp(r'^[\[\(].*[\]\)]$').hasMatch(t)) return;
-    if (!mounted) return;
+    if (t.isEmpty || RegExp(r'^[\[\(].*[\]\)]$').hasMatch(t)) return false;
+    if (!mounted) return false;
     setState(() => _texto = _texto.isEmpty ? t : '$_texto $t');
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scroll.hasClients) {
@@ -345,6 +397,7 @@ class _TranscreverPageState extends State<TranscreverPage> {
         );
       }
     });
+    return true;
   }
 
   // ---------- Interface ----------
@@ -406,6 +459,16 @@ class _TranscreverPageState extends State<TranscreverPage> {
                   child: LinearProgressIndicator(value: _progresso),
                 ),
               const SizedBox(height: 12),
+              LinhaDoTempo(
+                barras: _barras,
+                trechos: _trechos,
+                posicaoAtual: _segmentador.posicao,
+                inicioGravando: _segmentador.trechoAtualTemFala
+                    ? _segmentador.inicioDoTrechoAtual
+                    : null,
+                ouvindo: _ouvindo,
+              ),
+              const SizedBox(height: 12),
               Expanded(
                 child: DecoratedBox(
                   decoration: BoxDecoration(
@@ -450,96 +513,5 @@ class _TranscreverPageState extends State<TranscreverPage> {
         ),
       ),
     );
-  }
-}
-
-/// Corta o áudio PCM 16 bits / 16 kHz em trechos nas pausas da fala,
-/// usando a energia (RMS) de quadros de 30 ms com piso de ruído adaptativo.
-class _Segmentador {
-  static const _quadro = 480; // 30 ms
-  static const _minimo = 2 * _taxa; // 2 s
-  static const _maximo = 20 * _taxa; // 20 s
-  static const _silencioParaCortar = 700 ~/ 30; // ~700 ms
-  static const _quadrosDeFalaMinimos = 10; // ~300 ms
-
-  final _amostras = <double>[];
-  final _quadroAtual = <double>[];
-  int? _byteSobrando;
-  double _ruido = 0.003;
-  int _silencioSeguido = 0;
-  int _quadrosDeFala = 0;
-
-  void reiniciar() {
-    _amostras.clear();
-    _quadroAtual.clear();
-    _byteSobrando = null;
-    _silencioSeguido = 0;
-    _quadrosDeFala = 0;
-  }
-
-  /// Recebe bytes PCM e devolve os trechos completos já cortados.
-  List<Float32List> adicionar(Uint8List bytes) {
-    final prontos = <Float32List>[];
-    var i = 0;
-    if (_byteSobrando != null && bytes.isNotEmpty) {
-      _amostra(_int16(_byteSobrando!, bytes[0]), prontos);
-      _byteSobrando = null;
-      i = 1;
-    }
-    for (; i + 1 < bytes.length; i += 2) {
-      _amostra(_int16(bytes[i], bytes[i + 1]), prontos);
-    }
-    if (i < bytes.length) _byteSobrando = bytes[i];
-    return prontos;
-  }
-
-  /// Devolve o que sobrou ao parar, se houver fala.
-  Float32List? finalizar() {
-    final bloco = _quadrosDeFala >= _quadrosDeFalaMinimos
-        ? Float32List.fromList(_amostras)
-        : null;
-    reiniciar();
-    return bloco;
-  }
-
-  static double _int16(int lo, int hi) {
-    var v = lo | (hi << 8);
-    if (v >= 0x8000) v -= 0x10000;
-    return v / 32768.0;
-  }
-
-  void _amostra(double s, List<Float32List> prontos) {
-    _amostras.add(s);
-    _quadroAtual.add(s);
-    if (_quadroAtual.length < _quadro) return;
-
-    var soma = 0.0;
-    for (final x in _quadroAtual) {
-      soma += x * x;
-    }
-    _quadroAtual.clear();
-    final rms = math.sqrt(soma / _quadro);
-    final fala = rms > math.max(0.01, _ruido * 3);
-    if (fala) {
-      _quadrosDeFala++;
-      _silencioSeguido = 0;
-    } else {
-      _silencioSeguido++;
-      _ruido = _ruido * 0.95 + rms * 0.05;
-    }
-
-    final pausa =
-        _amostras.length >= _minimo && _silencioSeguido >= _silencioParaCortar;
-    if (pausa || _amostras.length >= _maximo) {
-      if (_quadrosDeFala >= _quadrosDeFalaMinimos) {
-        prontos.add(Float32List.fromList(_amostras));
-      }
-      _amostras.clear();
-      _quadrosDeFala = 0;
-      _silencioSeguido = 0;
-    } else if (_quadrosDeFala == 0 && _amostras.length > _taxa) {
-      // Só silêncio: mantém apenas o último 0,5 s como margem.
-      _amostras.removeRange(0, _amostras.length - _taxa ~/ 2);
-    }
   }
 }
