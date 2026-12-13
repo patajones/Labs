@@ -45,6 +45,9 @@ const _modelos = [
   ),
 ];
 
+/// Versão injetada no build (--dart-define=VERSAO=...); 'dev' localmente.
+const _versao = String.fromEnvironment('VERSAO', defaultValue: 'dev');
+
 const _promptBase = 'Transcrição em português do Brasil, com pontuação.';
 
 void main() => runApp(const SimplesTranscreverApp());
@@ -482,7 +485,18 @@ class _TranscreverPageState extends State<TranscreverPage> {
     final pronto = _engine != null;
     final podeTrocar = pronto && !_ouvindo && !_transcrevendo;
     return Scaffold(
-      appBar: AppBar(title: const Text('simples-transcrever')),
+      appBar: AppBar(
+        title: const Text('simples-transcrever'),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 16),
+            child: Text(
+              _versao == 'dev' ? 'dev' : 'v$_versao',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        ],
+      ),
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(16),

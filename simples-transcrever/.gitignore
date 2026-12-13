@@ -41,3 +41,4 @@ app.*.map.json
 # Modelos e áudio
 *.bin
 *.wav
+simples-transcrever.apk

@@ -26,24 +26,47 @@ jobs:
         with:
           channel: stable
           cache: true
+
+      # Versão = MAIOR.MENOR do pubspec.yaml + número da execução do workflow.
+      - name: Definir versão
+        run: |
+          BASE=$(sed -nE 's/^version: *([0-9]+\.[0-9]+).*/\1/p' pubspec.yaml)
+          echo "VERSAO=$BASE.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
-      - run: flutter build apk --release
+      - run: >-
+          flutter build apk --release
+          --build-name="$VERSAO"
+          --build-number="$GITHUB_RUN_NUMBER"
+          --dart-define=VERSAO="$VERSAO"
+      - run: cp build/app/outputs/flutter-apk/app-release.apk simples-transcrever.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: simples-transcrever-apk
-          path: simples-transcrever/build/app/outputs/flutter-apk/app-release.apk
-      - name: Publicar APK na release pública
+          name: simples-transcrever-${{ env.VERSAO }}
+          path: simples-transcrever/simples-transcrever.apk
+
+      # Releases públicas só a partir do master.
+      - name: Publicar release da versão
+        if: github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "simples-transcrever-v$VERSAO" simples-transcrever.apk \
+            --target "$GITHUB_SHA" \
+            --title "simples-transcrever $VERSAO" \
+            --notes "Versão $VERSAO, gerada a partir do commit $GITHUB_SHA."
+      - name: Atualizar release "última versão"
+        if: github.ref == 'refs/heads/master'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: simples-transcrever-latest
         run: |
-          cp build/app/outputs/flutter-apk/app-release.apk simples-transcrever.apk
           gh release delete "$TAG" --yes --cleanup-tag || true
           gh release create "$TAG" simples-transcrever.apk \
             --target "$GITHUB_SHA" \
-            --title "simples-transcrever (última versão)" \
-            --notes "APK gerado automaticamente a partir do commit $GITHUB_SHA.
+            --latest \
+            --title "simples-transcrever (última versão: $VERSAO)" \
+            --notes "Sempre a versão mais recente (agora: $VERSAO).
 
           Instalação: baixe simples-transcrever.apk no celular Android (7.0+), abra o arquivo e permita instalar apps desconhecidos. Na primeira abertura o app baixa o modelo de voz (use Wi-Fi)."
