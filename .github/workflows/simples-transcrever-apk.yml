@@ -74,7 +74,8 @@ jobs:
           --build-name="$VERSAO"
           --build-number="$GITHUB_RUN_NUMBER"
           --dart-define=VERSAO="$VERSAO"
-      - run: ccache --show-stats || true
+      - name: Estatísticas do ccache
+        run: echo "::notice title=ccache::$(ccache --show-stats 2>&1 | grep -iE 'hits|misses|cacheable' | tr -s ' ' | tr '\n' ';')"
       - run: cp build/app/outputs/flutter-apk/app-release.apk simples-transcrever.apk
       - uses: actions/upload-artifact@v4
         with:
