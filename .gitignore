@@ -55,30 +55,3 @@ __history/
 
 # Castalia statistics file
 *.stat
-
-# ---- Flutter / Dart ----
-.dart_tool/
-.packages
-.pub-cache/
-.pub/
-/build/
-.flutter-plugins
-.flutter-plugins-dependencies
-*.iml
-.idea/
-.metadata.local
-/android/.gradle/
-/android/local.properties
-/android/key.properties
-/android/app/debug
-/android/app/profile
-/android/app/release
-**/android/**/GeneratedPluginRegistrant.java
-**/android/gradle-wrapper.jar
-**/android/gradlew
-**/android/gradlew.bat
-**/android/captures/
-
-# ---- Modelos e áudio ----
-*.bin
-*.wav
