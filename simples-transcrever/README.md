@@ -9,7 +9,7 @@ App Flutter (Android) que transcreve fala em português **offline** com Whisper 
 ## Requisitos
 
 - Flutter SDK (stable) e Android SDK
-- Dispositivo Android com API 24+ (de preferência físico, ARM64)
+- Dispositivo Android 64 bits (ARM64) com API 24+ — o APK do CI é gerado só para arm64
 
 ## Como rodar
 
@@ -20,3 +20,7 @@ flutter run --release
 ```
 
 Gerar APK: `flutter build apk --release` (saída em `build/app/outputs/flutter-apk/app-release.apk`).
+
+## Download
+
+Última versão (APK público): https://github.com/patajones/Labs/releases/download/simples-transcrever-latest/simples-transcrever.apk

@@ -10,18 +10,48 @@ on:
 permissions:
   contents: write
 
+# Evita duas publicações simultâneas no mesmo branch.
+concurrency:
+  group: simples-transcrever-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: simples-transcrever
+
 jobs:
-  build:
+  # analyze + test rodam em paralelo com o build.
+  checks:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: simples-transcrever
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      versao: ${{ steps.versao.outputs.versao }}
+    env:
+      # ccache guarda a compilação C++ do whisper.cpp entre builds.
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: simples-transcrever-android-arm64
+          max-size: 500M
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -29,44 +59,61 @@ jobs:
 
       # Versão = MAIOR.MENOR do pubspec.yaml + número da execução do workflow.
       - name: Definir versão
+        id: versao
         run: |
           BASE=$(sed -nE 's/^version: *([0-9]+\.[0-9]+).*/\1/p' pubspec.yaml)
           echo "VERSAO=$BASE.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          echo "versao=$BASE.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
       - run: flutter pub get
-      - run: flutter analyze
-      - run: flutter test
+      # Só arm64: todos os celulares Android 64 bits dos últimos anos.
       - run: >-
           flutter build apk --release
+          --target-platform android-arm64
           --build-name="$VERSAO"
           --build-number="$GITHUB_RUN_NUMBER"
           --dart-define=VERSAO="$VERSAO"
+      - run: ccache --show-stats || true
       - run: cp build/app/outputs/flutter-apk/app-release.apk simples-transcrever.apk
       - uses: actions/upload-artifact@v4
         with:
           name: simples-transcrever-${{ env.VERSAO }}
           path: simples-transcrever/simples-transcrever.apk
 
-      # Releases públicas só a partir do master.
+  # Releases públicas só a partir do master, e só se checks e build passarem.
+  publish:
+    if: github.ref == 'refs/heads/master'
+    needs: [checks, build]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSAO: ${{ needs.build.outputs.versao }}
+      TAG_LATEST: simples-transcrever-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: simples-transcrever-${{ needs.build.outputs.versao }}
+          path: simples-transcrever
       - name: Publicar release da versão
-        if: github.ref == 'refs/heads/master'
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "simples-transcrever-v$VERSAO" simples-transcrever.apk \
             --target "$GITHUB_SHA" \
+            --latest=false \
             --title "simples-transcrever $VERSAO" \
             --notes "Versão $VERSAO, gerada a partir do commit $GITHUB_SHA."
       - name: Atualizar release "última versão"
-        if: github.ref == 'refs/heads/master'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: simples-transcrever-latest
         run: |
-          gh release delete "$TAG" --yes --cleanup-tag || true
-          gh release create "$TAG" simples-transcrever.apk \
-            --target "$GITHUB_SHA" \
-            --latest \
-            --title "simples-transcrever (última versão: $VERSAO)" \
-            --notes "Sempre a versão mais recente (agora: $VERSAO).
+          TITULO="simples-transcrever (última versão: $VERSAO)"
+          NOTAS="Sempre a versão mais recente (agora: $VERSAO).
 
-          Instalação: baixe simples-transcrever.apk no celular Android (7.0+), abra o arquivo e permita instalar apps desconhecidos. Na primeira abertura o app baixa o modelo de voz (use Wi-Fi)."
+          Instalação: baixe simples-transcrever.apk no celular Android 64 bits (7.0+), abra o arquivo e permita instalar apps desconhecidos. Na primeira abertura o app baixa o modelo de voz (use Wi-Fi)."
+          # Move a etiqueta para este commit em vez de apagar e recriar a release.
+          git tag -f "$TAG_LATEST" "$GITHUB_SHA"
+          git push -f origin "refs/tags/$TAG_LATEST"
+          if gh release view "$TAG_LATEST" >/dev/null 2>&1; then
+            gh release edit "$TAG_LATEST" --title "$TITULO" --notes "$NOTAS" --latest
+            gh release upload "$TAG_LATEST" simples-transcrever.apk --clobber
+          else
+            gh release create "$TAG_LATEST" simples-transcrever.apk \
+              --title "$TITULO" --notes "$NOTAS" --latest
+          fi
